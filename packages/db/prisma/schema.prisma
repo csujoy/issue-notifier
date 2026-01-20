@@ -1,0 +1,399 @@
+// This is your Prisma schema file for the GitHub Issue Notifier
+// Multi-tenant B2B SaaS architecture
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// NEXTAUTH MODELS
+// ============================================================================
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ============================================================================
+// CORE USER & TENANT MODELS
+// ============================================================================
+
+model User {
+  id              String    @id @default(cuid())
+  name            String?
+  email           String?   @unique
+  emailVerified   DateTime?
+  image           String?
+
+  // GitHub specific
+  githubId        Int?      @unique
+  username        String?
+  accessToken     String?   // Encrypted
+  refreshToken    String?   // Encrypted
+
+  // Multi-tenant: Email quota management
+  emailQuotaLimit Int       @default(100)  // Free tier: 100/month
+  emailQuotaUsed  Int       @default(0)
+  quotaResetAt    DateTime  @default(now())
+  subscriptionTier SubscriptionTier @default(FREE)
+
+  // Multi-tenant: Billing integration (Stripe)
+  stripeCustomerId     String?  @unique
+  stripeSubscriptionId String?
+  subscriptionStatus   SubscriptionStatus @default(TRIALING)
+  trialEndsAt          DateTime?  // 14-day free trial
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // NextAuth relations
+  accounts        Account[]
+  sessions        Session[]
+
+  // App relations
+  createdRepositories Repository[] @relation("CreatedRepositories")
+  collaboratorRoles   RepositoryCollaborator[]
+  emailDrafts         EmailDraft[]
+  auditLogs           AuditLog[]
+}
+
+enum SubscriptionTier {
+  FREE      // 100 emails/month - $0
+  STARTER   // 1,000 emails/month - $9/mo
+  PRO       // 10,000 emails/month - $29/mo
+  UNLIMITED // No limits - $99/mo
+}
+
+enum SubscriptionStatus {
+  TRIALING    // In free trial period
+  ACTIVE      // Paying customer
+  PAST_DUE    // Payment failed
+  CANCELED    // User canceled
+  UNPAID      // Grace period after failed payment
+}
+
+// ============================================================================
+// REPOSITORY & COLLABORATION MODELS
+// ============================================================================
+
+model Repository {
+  id                  String    @id @default(cuid())
+  githubId            Int       @unique
+  owner               String
+  name                String
+  fullName            String    // owner/name
+  installationId      Int?      // Optional: Only if repo admin installed webhook
+  webhookSecret       String?   // Optional: Encrypted, only if webhook installed
+  webhookEnabled      Boolean   @default(false)
+  syncStatus          SyncStatus @default(PENDING)
+  lastSyncAt          DateTime?
+  isActive            Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  // First user to add the repo
+  createdByUserId     String
+  createdBy           User      @relation("CreatedRepositories", fields: [createdByUserId], references: [id])
+
+  issues              Issue[]
+  emailDrafts         EmailDraft[]
+  settings            RepositorySettings?
+  collaborators       RepositoryCollaborator[]
+
+  @@unique([owner, name])
+  @@index([createdByUserId])
+}
+
+// New: Collaborative access to repositories
+model RepositoryCollaborator {
+  id              String    @id @default(cuid())
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            CollaboratorRole @default(MEMBER)
+  invitedAt       DateTime  @default(now())
+  invitedBy       String?   // User ID who sent invite
+
+  @@unique([repositoryId, userId])
+  @@index([userId])
+}
+
+enum CollaboratorRole {
+  OWNER    // Can manage collaborators, delete repo from app
+  ADMIN    // Can send emails, manage settings
+  MEMBER   // Can view and create drafts, but needs approval to send
+  VIEWER   // Read-only access
+}
+
+model RepositorySettings {
+  id                  String    @id @default(cuid())
+  repositoryId        String    @unique
+  repository          Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  autoGenerateDrafts  Boolean   @default(true)
+  defaultTemplateId   String?
+  emailFromName       String?
+  emailReplyTo        String?
+  includeCreator      Boolean   @default(true)
+  includeCommenters   Boolean   @default(true)
+  includeReactors     Boolean   @default(true)
+  minEngagementScore  Int       @default(0)
+
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+enum SyncStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+// ============================================================================
+// ISSUE & PARTICIPANT MODELS
+// ============================================================================
+
+model Issue {
+  id              String    @id @default(cuid())
+  githubId        Int       // GitHub's issue ID
+  number          Int       // Issue number in repo
+  title           String
+  body            String?
+  state           IssueState
+  labels          String[]
+  closedAt        DateTime?
+  createdAt       DateTime
+  updatedAt       DateTime
+
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  participants    Participant[]
+  emailDrafts     EmailDraft[]
+
+  @@unique([repositoryId, githubId])
+  @@index([repositoryId, state, closedAt])
+}
+
+enum IssueState {
+  OPEN
+  CLOSED
+}
+
+model Participant {
+  id              String    @id @default(cuid())
+  githubId        Int
+  username        String
+  email           String?
+  avatarUrl       String?
+  role            ParticipantRole  // creator, commenter, reactor, etc.
+  engagementScore Int       @default(0)
+  activityCount   Int       @default(1)
+  firstActivityAt DateTime
+  lastActivityAt  DateTime
+
+  issueId         String
+  issue           Issue     @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  emailRecipients EmailRecipient[]
+
+  @@unique([issueId, githubId])
+  @@index([issueId, role])
+}
+
+enum ParticipantRole {
+  CREATOR
+  ASSIGNEE
+  COMMENTER
+  REACTOR
+  MENTIONED
+}
+
+// ============================================================================
+// EMAIL DRAFT & SENDING MODELS
+// ============================================================================
+
+model EmailDraft {
+  id              String    @id @default(cuid())
+  subject         String
+  bodyHtml        String
+  bodyText        String
+  templateId      String?
+  status          DraftStatus @default(PENDING_REVIEW)
+  generatedAt     DateTime  @default(now())
+  reviewedAt      DateTime?
+  sentAt          DateTime?
+  scheduledFor    DateTime?
+
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  issueId         String
+  issue           Issue     @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  recipients      EmailRecipient[]
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([repositoryId, status])
+  @@index([userId, status])
+}
+
+enum DraftStatus {
+  PENDING_REVIEW
+  APPROVED
+  SENDING
+  SENT
+  FAILED
+  ARCHIVED
+}
+
+model EmailRecipient {
+  id                  String    @id @default(cuid())
+  email               String
+  name                String?
+  selected            Boolean   @default(true)  // Admin can deselect
+
+  draftId             String
+  draft               EmailDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  participantId       String?
+  participant         Participant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+
+  sendStatus          SendStatus @default(PENDING)
+  sentAt              DateTime?
+  deliveredAt         DateTime?
+  openedAt            DateTime?
+  clickedAt           DateTime?
+  bouncedAt           DateTime?
+  unsubscribedAt      DateTime?
+  errorMessage        String?
+  providerMessageId   String?  // Mailgun message ID
+
+  @@index([draftId, selected])
+  @@index([email])
+}
+
+enum SendStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  OPENED
+  CLICKED
+  BOUNCED
+  FAILED
+  UNSUBSCRIBED
+}
+
+// ============================================================================
+// COMPLIANCE & CONSENT MODELS
+// ============================================================================
+
+model Unsubscribe {
+  id              String    @id @default(cuid())
+  email           String
+  repositoryId    String?   // null = global unsubscribe
+  reason          String?
+  createdAt       DateTime  @default(now())
+
+  @@unique([email, repositoryId])
+  @@index([email])
+}
+
+model Consent {
+  id              String    @id @default(cuid())
+  githubUserId    Int
+  email           String
+  consentType     ConsentType  // IMPLICIT or EXPLICIT
+  consentSource   String    // "issue_participation", "manual_subscribe"
+  consentedAt     DateTime  @default(now())
+  revokedAt       DateTime?
+  ipAddress       String?
+
+  @@index([email])
+  @@index([githubUserId])
+}
+
+enum ConsentType {
+  IMPLICIT
+  EXPLICIT
+}
+
+// ============================================================================
+// AUDIT & WEBHOOK MODELS
+// ============================================================================
+
+model AuditLog {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action          String    // "email.sent", "draft.created", etc.
+  resource        String    // "draft", "repository", etc.
+  resourceId      String?
+  metadata        Json?
+  ipAddress       String?
+  userAgent       String?
+  timestamp       DateTime  @default(now())
+
+  @@index([userId, timestamp])
+  @@index([resource, resourceId])
+}
+
+model WebhookDelivery {
+  id              String    @id @default(cuid())
+  deliveryId      String    @unique  // GitHub delivery ID
+  event           String
+  action          String?
+  repositoryId    String
+  payload         Json
+  processedAt     DateTime?
+  error           String?
+  createdAt       DateTime  @default(now())
+
+  @@index([repositoryId, createdAt])
+}

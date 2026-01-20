@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 210 11% 15%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 210 11% 15%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 210 11% 15%;
+
+    --primary: 211 100% 50%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 210 17% 96%;
+    --secondary-foreground: 210 11% 15%;
+
+    --muted: 210 17% 96%;
+    --muted-foreground: 215 8% 47%;
+
+    --accent: 210 17% 96%;
+    --accent-foreground: 210 11% 15%;
+
+    --destructive: 348 83% 47%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 214 13% 89%;
+    --input: 214 13% 89%;
+    --ring: 211 100% 50%;
+
+    --radius: 0.5rem;
+
+    --chart-1: 211 100% 50%;
+    --chart-2: 162 73% 46%;
+    --chart-3: 25 95% 53%;
+    --chart-4: 348 83% 47%;
+    --chart-5: 262 83% 58%;
+  }
+
+  .dark {
+    --background: 222 47% 6%;
+    --foreground: 210 40% 98%;
+
+    --card: 220 27% 11%;
+    --card-foreground: 210 40% 98%;
+
+    --popover: 220 27% 11%;
+    --popover-foreground: 210 40% 98%;
+
+    --primary: 213 93% 68%;
+    --primary-foreground: 222 47% 6%;
+
+    --secondary: 215 21% 13%;
+    --secondary-foreground: 210 40% 98%;
+
+    --muted: 215 21% 13%;
+    --muted-foreground: 215 20% 55%;
+
+    --accent: 215 21% 13%;
+    --accent-foreground: 210 40% 98%;
+
+    --destructive: 0 63% 61%;
+    --destructive-foreground: 210 40% 98%;
+
+    --border: 216 19% 19%;
+    --input: 216 19% 19%;
+    --ring: 213 93% 68%;
+
+    --chart-1: 213 93% 68%;
+    --chart-2: 151 55% 41%;
+    --chart-3: 43 74% 66%;
+    --chart-4: 0 63% 61%;
+    --chart-5: 270 67% 47%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: 'rlig' 1, 'calt' 1;
+  }
+}
+
+/* Smooth transitions for theme changes */
+* {
+  transition: background-color 200ms ease-in-out,
+              border-color 200ms ease-in-out,
+              color 200ms ease-in-out;
+}
